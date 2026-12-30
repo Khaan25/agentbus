@@ -566,7 +566,7 @@ var routes = slices.Concat([]route{
 		tag:     "Sessions",
 		summary: "Rename or archive a session",
 		doc: "Give a session a name, or archive it. Send title, archived, closed, or a mix.\n\n" +
-			"title stores a session.renamed with the new name and the old one. GET /api/v0/sessions then names the session by its latest rename; without one, by its first message. " +
+			"title stores a session.renamed with the new name and the previous recorded title, if any. A prompt shown only because a turn failed before it started stays out of old_title. " +
 			"Earlier names stay in the record, as the session's events. A rename does not change the session's last activity.\n\n" +
 			"archived true archives the session: it leaves the default list (archived=true shows it), and its own home is removed from every machine that holds it. The person's folder is never touched. What happened in the session stays in the record, and so do its history and its name. The scratch of a session with no folder goes too, once no open session works in it.\n\n" +
 			"The sessions below it are archived with it: those it opened by asking for work whose result comes back, and those they opened, at any depth. A command handed over with run_command is one. A session a turn opened with report none is below none, and neither is one a step of an automation's run opened: archive each by itself. The same rules hold for each. All the session.archived events are one write, and the event of a session below names, in archived_with, the session it went with. " +

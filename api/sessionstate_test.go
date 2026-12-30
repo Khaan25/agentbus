@@ -82,7 +82,13 @@ func TestSessionAfterFirstTurnFailsToStart(t *testing.T) {
 			t.Errorf("without %s: %d %s", tc.forbid, code, raw)
 		}
 	}
-	if code, raw := renameReq(t, e, id, `{"title":"My cart"}`); code != 200 || sessionRow(t, e, id).Title != "My cart" {
-		t.Errorf("rename: %d %s", code, raw)
+	// The prompt is visible only with getTurn. A rename must not copy it into the record.
+	code, raw = renameReq(t, e, id, `{"title":"My cart"}`)
+	if code != 200 || strings.Contains(raw, `"old_title"`) || sessionRow(t, e, id).Title != "My cart" {
+		t.Fatalf("rename: %d %s", code, raw)
+	}
+	events := getAs(t, e, token, "/api/v0/sessions/"+id+"/events")
+	if !strings.Contains(events, `"session.renamed"`) || strings.Contains(events, `"old_title"`) {
+		t.Errorf("rename event: %s", events)
 	}
 }
