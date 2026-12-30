@@ -76,7 +76,7 @@ type Session struct {
 	// Title is the title of the session's latest session.renamed, else the
 	// text of its first turn.started that has text, the person's own words,
 	// cut to TitleRunes. Absent with neither.
-	Title string `json:"title,omitempty" doc:"The name from the session's latest session.renamed; without one, the person's words from the first turn.started with text, cut to 120 characters."`
+	Title string `json:"title,omitempty" doc:"The latest rename, then the name given at creation, then the first message with text, cut to 120 characters. If no turn has started and the latest turn failed before starting, the API shows its prompt as the default title when you can read that turn."`
 	// Archived is when the session's latest session.archived set it archived,
 	// nil when it is not archived (never archived, or the latest un-archived
 	// it). An archive hides the session from the default list, and each
@@ -353,11 +353,16 @@ func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string, after int64) (
 // control characters made one space, as a rename must be.
 func titleOf(first bool, text string) string {
 	if first {
-		text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
-			return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
-		}), " ")
+		return MessageTitle(text)
 	}
 	return title(text)
+}
+
+// MessageTitle puts a message on one line and cuts it to TitleRunes.
+func MessageTitle(text string) string {
+	return title(strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}), " "))
 }
 
 // title is text cut to TitleRunes runes, ending in "…" when cut.

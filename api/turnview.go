@@ -630,8 +630,7 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 	// Archived comes from rec (the store snapshot's session.archived); closed
 	// is annotated from the queue.
 	out.Session = a.withClosed(rec, closed)
-	states, err := a.sessionStates([]store.Session{rec})
-	if err != nil {
+	if err := a.withLatestTurns(callerOf(r), []*Session{&out.Session}); err != nil {
 		a.internal(w)
 		return
 	}
@@ -640,7 +639,7 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	out.Session.State, out.Session.Runner = states[id], runners[rec.Scratch]
+	out.Session.Runner = runners[rec.Scratch]
 	if err := a.sessionWhys(callerOf(r), []*Session{&out.Session}); err != nil {
 		a.internal(w)
 		return
