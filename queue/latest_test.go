@@ -44,9 +44,18 @@ func TestLatestTurns(t *testing.T) {
 // The read searches jobs_session_latest once per session and never scans
 // jobs, however many jobs the queue holds.
 func TestLatestTurnsUseTheirIndex(t *testing.T) {
+	checkSessionTurnIndex(t, latestTurnsSQL)
+}
+
+func TestFirstFailedTurnsUseTheirIndex(t *testing.T) {
+	checkSessionTurnIndex(t, firstFailedTurnsSQL)
+}
+
+func checkSessionTurnIndex(t *testing.T, query string) {
+	t.Helper()
 	q, _ := open(t)
 	names, _ := json.Marshal([]string{"s1", "s2"})
-	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+latestTurnsSQL, DefaultTeam, string(names))
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+query, DefaultTeam, string(names))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +70,10 @@ func TestLatestTurnsUseTheirIndex(t *testing.T) {
 		plan = append(plan, detail)
 	}
 	all := strings.Join(plan, " | ")
-	// Not a covering index since 0.6.15: the search reads each row's steer
-	// fields to step past a hidden job (latestTurnsSQL), newest first, so it
-	// still stops at the first turn it finds.
+	// Not a covering index: the search reads each row's steer fields to
+	// step past a hidden job and stops at the first matching turn.
 	if !strings.Contains(all, "USING INDEX jobs_session_latest (team=? AND session=? AND kind=?)") ||
-		!strings.Contains(all, "USING INTEGER PRIMARY KEY (rowid=?)") || len(scansOf(all, latestTurnsSQL, "jobs")) > 0 {
+		!strings.Contains(all, "USING INTEGER PRIMARY KEY (rowid=?)") || len(scansOf(all, query, "jobs")) > 0 {
 		t.Fatalf("plan %q: want one search of jobs_session_latest per session, and jobs read by rowid", all)
 	}
 }

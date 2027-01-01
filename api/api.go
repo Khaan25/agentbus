@@ -681,7 +681,7 @@ type Session struct {
 	// 0.6.14): one owner, the turn, so the view cannot drift from it.
 	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
 	// FolderRef lets a client look up the folder even without a turn.started.
-	FolderRef string `json:"folder_ref,omitempty" doc:"The folder reference from the latest turn if it failed before any turn started and you can list that folder. Look up its name in GET /api/v0/folders."`
+	FolderRef string `json:"folder_ref,omitempty" doc:"The folder reference from the first turn that failed before starting, until a turn starts, when you can list that folder. Look up its name in GET /api/v0/folders."`
 	// Mine is whether the caller's key started the session (withMine), worked
 	// out for each request: never stored, and no key id goes with it.
 	Mine bool `json:"mine" doc:"True when the key you call with started the session, or a key below it that is not an agent's, or a browser sign-in of either; false otherwise, always sent. Who started it: the key on its session.created, when no turn opened it; for a session from before 0.7.6, the key that asked for its first turn; for one from before there were keys, the first key. A revoked key still started what it started, and a sign-in from before 0.7.7 counts as the key it signed in with. False for every session a turn, a step of an automation or a command began (one with an origin, or agent shell). An agent's turn reads it for its agent's key: true only for a session a key below that key, one its agent's turns made, began; false for any session a turn opened, its own included. False on a runner's service, which keeps no keys."`
@@ -723,7 +723,8 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 
 // withLatestTurns reads each session's latest turn once for the whole page.
 // A turn that failed before it started has no turn.started in the record.
-// Until a turn starts, its job can still name the session and the folder.
+// Until a turn starts, the first failed job can still name the session and the
+// folder even as later attempts change the latest state.
 func (a *API) withLatestTurns(c *caller, rows []*Session) error {
 	if a.cfg.Queue == nil || len(rows) == 0 {
 		return nil
@@ -736,14 +737,23 @@ func (a *API) withLatestTurns(c *caller, rows []*Session) error {
 	if err != nil {
 		return err
 	}
+	var unstarted []string
+	for _, s := range rows {
+		if j, ok := latest[s.ID]; ok {
+			s.State = queue.TurnState(j.State)
+			if s.Turns == 0 {
+				unstarted = append(unstarted, s.ID)
+			}
+		}
+	}
+	first, err := a.cfg.Queue.FirstFailedTurns(queue.DefaultTeam, unstarted)
+	if err != nil {
+		return err
+	}
 	machines := sync.OnceValues(func() (machineReach, error) { return c.limits.machines(a) })
 	for _, s := range rows {
-		j, ok := latest[s.ID]
+		j, ok := first[s.ID]
 		if !ok {
-			continue
-		}
-		s.State = queue.TurnState(j.State)
-		if s.Turns != 0 || j.State != queue.Failed || started(j) {
 			continue
 		}
 		if s.Title == "" && c.keepsIn("getTurn", s.ID) {

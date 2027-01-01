@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A session's state is its latest turn's, read when the session is read, on
@@ -90,5 +93,78 @@ func TestSessionAfterFirstTurnFailsToStart(t *testing.T) {
 	events := getAs(t, e, token, "/api/v0/sessions/"+id+"/events")
 	if !strings.Contains(events, `"session.renamed"`) || strings.Contains(events, `"old_title"`) {
 		t.Errorf("rename event: %s", events)
+	}
+}
+
+// A retry cannot make a session with no started turns lose its first failed
+// message's provisional name or folder. State still comes from the latest turn.
+func TestSessionTitleAcrossFailedFirstTurnRetries(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	e := turnsEnv(t, func(string, string, run.Access) (run.Launch, error) {
+		if calls.Add(1) == 2 {
+			close(entered)
+			<-release
+		}
+		return run.Launch{}, run.ErrNotFound
+	})
+	defer unblock()
+	ref, machine := e.folderRef(t, t.TempDir())
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	post := func(prompt string) Started {
+		t.Helper()
+		code, turn, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"`+prompt+`"}`)
+		if code != http.StatusAccepted {
+			t.Fatalf("post %q: %d %s", prompt, code, raw)
+		}
+		return turn
+	}
+	check := func(phase, state string) {
+		t.Helper()
+		var list Snapshot
+		var one OneSession
+		if getJSON(t, e, "/api/v0/sessions", &list) != 200 || len(list.Sessions) != 1 ||
+			getJSON(t, e, "/api/v0/sessions/"+id, &one) != 200 {
+			t.Fatal("could not read the session")
+		}
+		for _, s := range []Session{list.Sessions[0], one.Session} {
+			if s.Title != "Fix the cart bug" || s.FolderRef != ref || s.Turns != 0 || s.State != state {
+				t.Errorf("%s: title %q, folder_ref %q, turns %d, state %q; want first title and folder, 0 turns, %q", phase, s.Title, s.FolderRef, s.Turns, s.State, state)
+			}
+		}
+	}
+	first := post("Fix the cart bug")
+	if got := endedTurn(t, e, first.Turn); got.State != "failed" || !got.Started.IsZero() {
+		t.Fatalf("first failure before start: %+v", got)
+	}
+	check("after first failure", "failed")
+	retry := post("Please try again")
+	testwait.Recv(t, "the retry to reach setup", entered)
+	check("during retry setup", "working")
+	unblock()
+	if got := endedTurn(t, e, retry.Turn); got.State != "failed" || !got.Started.IsZero() {
+		t.Fatalf("second failure before start: %+v", got)
+	}
+	check("after retry failure", "failed")
+	for _, tc := range []struct {
+		forbid        string
+		title, folder bool
+	}{
+		{"getTurn", false, true},
+		{"listFolders", true, false},
+	} {
+		reader := keyWith(t, e, token, "no retry "+tc.forbid, `"policy":{"forbid":[{"action":"`+tc.forbid+`"}]}`)
+		for _, path := range []string{"/api/v0/sessions", "/api/v0/sessions/" + id} {
+			code, raw := with(t, e, reader.Key, "GET", path, "")
+			if code != 200 || !strings.Contains(raw, id) || strings.Contains(raw, "Fix the cart bug") != tc.title || strings.Contains(raw, ref) != tc.folder || strings.Contains(raw, "Please try again") {
+				t.Errorf("%s without %s: %d %s", path, tc.forbid, code, raw)
+			}
+		}
+	}
+	code, raw := renameReq(t, e, id, `{"title":"My cart"}`)
+	if code != 200 || strings.Contains(raw, `"old_title"`) || sessionRow(t, e, id).Title != "My cart" {
+		t.Fatalf("rename after retries: %d %s", code, raw)
 	}
 }

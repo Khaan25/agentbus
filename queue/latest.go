@@ -23,6 +23,28 @@ var latestTurnsSQL = `SELECT ` + jobCols + ` FROM jobs WHERE rowid IN (
 // turn's state (TurnState); it keeps none of its own, so nothing here is
 // stored: the jobs are read as they are now.
 func (q *Queue) LatestTurns(team string, sessions []string) (map[string]Job, error) {
+	return q.sessionTurns(latestTurnsSQL, team, sessions)
+}
+
+// firstFailedTurnsSQL reads the oldest visible failed turn that never started
+// for each named session. The same session index used by LatestTurns serves
+// this lookup; the attempt event is the source of truth for whether it started.
+var firstFailedTurnsSQL = `SELECT ` + jobCols + ` FROM jobs WHERE rowid IN (
+	SELECT (SELECT j.rowid FROM jobs j WHERE j.team = ?1 AND j.session = s.value AND j.kind = 'turn'
+		AND j.state = 'failed' AND NOT ` + hidden("j") + `
+		AND NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
+			WHERE a.job = j.id AND e.kind = 'turn.created')
+		ORDER BY j.created, j.rowid LIMIT 1)
+	FROM json_each(?2) s)`
+
+// FirstFailedTurns reads the first pre-start failure of each named session in
+// one read. It provides a provisional label until a turn starts, not a stored
+// session name or state.
+func (q *Queue) FirstFailedTurns(team string, sessions []string) (map[string]Job, error) {
+	return q.sessionTurns(firstFailedTurnsSQL, team, sessions)
+}
+
+func (q *Queue) sessionTurns(query, team string, sessions []string) (map[string]Job, error) {
 	out := map[string]Job{}
 	if len(sessions) == 0 {
 		return out, nil
@@ -31,7 +53,7 @@ func (q *Queue) LatestTurns(team string, sessions []string) (map[string]Job, err
 	if err != nil {
 		return nil, fmt.Errorf("queue: read jobs: %w", err)
 	}
-	list, err := q.listJobs(latestTurnsSQL, team, string(names))
+	list, err := q.listJobs(query, team, string(names))
 	if err != nil {
 		return nil, err
 	}
